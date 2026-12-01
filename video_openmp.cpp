@@ -130,6 +130,7 @@ double process_video_openmp(
     }
 
     omp_set_num_threads(num_threads);
+    cv::setNumThreads(1); // Tắt đa luồng nội bộ của OpenCV để đo thuần hiệu năng OpenMP
 
     std::cout << "--------------------------------------------------" << std::endl;
     std::cout << "Bắt đầu xử lý với " << num_threads << " luồng OpenMP" << std::endl;
@@ -139,12 +140,14 @@ double process_video_openmp(
               << " | Batch size: " << batch_size << std::endl;
 
     double start_time = omp_get_wtime();
+    double t_read = 0.0, t_process = 0.0, t_write = 0.0;
 
     int processed_frames_count = 0;
     bool is_end_of_video = false;
 
     while (!is_end_of_video) {
         // BƯỚC 1: Đọc tuần tự một batch gồm B frame vào vector
+        double r0 = omp_get_wtime();
         std::vector<cv::Mat> batch_inputs;
         batch_inputs.reserve(batch_size);
 
@@ -156,6 +159,7 @@ double process_video_openmp(
             }
             batch_inputs.push_back(frame);
         }
+        t_read += (omp_get_wtime() - r0);
 
         if (batch_inputs.empty()) break;
 
@@ -164,16 +168,20 @@ double process_video_openmp(
 
         // BƯỚC 2: XỬ LÝ SONG SONG TỪNG FRAME BẰNG OPENMP
         // Mỗi thread sẽ nhận một frame độc lập trong batch_inputs và ghi vào batch_outputs
+        double p0 = omp_get_wtime();
         #pragma omp parallel for schedule(dynamic)
         for (int i = 0; i < current_batch_size; ++i) {
             batch_outputs[i] = process_single_frame(batch_inputs[i], filter_type);
         }
+        t_process += (omp_get_wtime() - p0);
 
         // BƯỚC 3: Ghi các frame theo đúng thứ tự ban đầu ra VideoWriter
         if (write_to_disk) {
+            double w0 = omp_get_wtime();
             for (int i = 0; i < current_batch_size; ++i) {
                 writer.write(batch_outputs[i]);
             }
+            t_write += (omp_get_wtime() - w0);
         }
 
         processed_frames_count += current_batch_size;
@@ -182,9 +190,12 @@ double process_video_openmp(
     double end_time = omp_get_wtime();
     double total_time = end_time - start_time;
     double processing_fps = (total_time > 0) ? (processed_frames_count / total_time) : 0;
+    double pure_fps = (t_process > 0) ? (processed_frames_count / t_process) : 0;
 
-    std::cout << "Hoàn tất! Thời gian: " << total_time << " s"
-              << " | Tốc độ: " << processing_fps << " FPS" << std::endl;
+    std::cout << "Hoàn tất! T_total: " << total_time << " s (" << processing_fps << " FPS)"
+              << " | T_read: " << t_read << " s"
+              << " | T_process (OpenMP): " << t_process << " s (" << pure_fps << " FPS)"
+              << " | T_write: " << t_write << " s" << std::endl;
 
     cap.release();
     if (write_to_disk) {
